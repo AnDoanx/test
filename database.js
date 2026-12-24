@@ -71,6 +71,7 @@ async function initMysql() {
         description TEXT,
         price_tiers TEXT,
         seller_price INT DEFAULT NULL,
+        seller_vip_price INT DEFAULT NULL,
         custom_emoji_id VARCHAR(255) DEFAULT NULL
       )
     `);
@@ -78,6 +79,7 @@ async function initMysql() {
       CREATE TABLE IF NOT EXISTS sellers (
         user_id VARCHAR(50) PRIMARY KEY,
         name VARCHAR(255) DEFAULT NULL,
+        type VARCHAR(10) DEFAULT 'bt',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
@@ -159,6 +161,8 @@ async function initMysql() {
     try { await connection.query(`ALTER TABLE products ADD COLUMN category_id INT DEFAULT 0`); } catch (_) {}
     try { await connection.query(`ALTER TABLE products ADD COLUMN custom_emoji_id VARCHAR(255) DEFAULT NULL`); } catch (_) {}
     try { await connection.query(`ALTER TABLE products ADD COLUMN seller_price INT DEFAULT NULL`); } catch (_) {}
+    try { await connection.query(`ALTER TABLE products ADD COLUMN seller_vip_price INT DEFAULT NULL`); } catch (_) {}
+    try { await connection.query(`ALTER TABLE sellers ADD COLUMN type VARCHAR(10) DEFAULT 'bt'`); } catch (_) {}
     try { await connection.query(`ALTER TABLE users ADD COLUMN balance BIGINT DEFAULT 0`); } catch (_) {}
     try { await connection.query(`ALTER TABLE users ADD COLUMN spins INT DEFAULT 0`); } catch (_) {}
     try { await connection.query(`ALTER TABLE users ADD COLUMN lang VARCHAR(10) DEFAULT 'vi'`); } catch (_) {}
@@ -195,11 +199,13 @@ function initSqlite() {
       description TEXT,
       price_tiers TEXT,
       seller_price INTEGER DEFAULT NULL,
+      seller_vip_price INTEGER DEFAULT NULL,
       custom_emoji_id TEXT DEFAULT NULL
     );
     CREATE TABLE IF NOT EXISTS sellers (
       user_id TEXT PRIMARY KEY,
       name TEXT DEFAULT NULL,
+      type TEXT DEFAULT 'bt',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS stock (
@@ -266,6 +272,8 @@ function initSqlite() {
   try { sqliteDb.exec(`ALTER TABLE products ADD COLUMN category_id INTEGER DEFAULT 0;`); } catch (_) {}
   try { sqliteDb.exec(`ALTER TABLE products ADD COLUMN custom_emoji_id TEXT DEFAULT NULL;`); } catch (_) {}
   try { sqliteDb.exec(`ALTER TABLE products ADD COLUMN seller_price INTEGER DEFAULT NULL;`); } catch (_) {}
+  try { sqliteDb.exec(`ALTER TABLE products ADD COLUMN seller_vip_price INTEGER DEFAULT NULL;`); } catch (_) {}
+  try { sqliteDb.exec(`ALTER TABLE sellers ADD COLUMN type TEXT DEFAULT 'bt';`); } catch (_) {}
   try { sqliteDb.exec(`ALTER TABLE users ADD COLUMN balance INTEGER DEFAULT 0;`); } catch (_) {}
   try { sqliteDb.exec(`ALTER TABLE users ADD COLUMN spins INTEGER DEFAULT 0;`); } catch (_) {}
   try { sqliteDb.exec(`ALTER TABLE users ADD COLUMN lang TEXT DEFAULT 'vi';`); } catch (_) {}
@@ -284,7 +292,7 @@ async function initDB() {
     try {
       await initMysql();
       mode = 'mysql';
-      console.log('ÃÂÃÂ°ÃÂÃÂÃÂÃÂÃÂÃÂ¦ Database: MySQL');
+      console.log('ÃÂÃÂÃÂÃÂ°ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¦ Database: MySQL');
       return;
     } catch (err) {
       if (onlyMysql) throw err;
@@ -294,7 +302,7 @@ async function initDB() {
 
   initSqlite();
   mode = 'sqlite';
-  console.log('ÃÂÃÂ°ÃÂÃÂÃÂÃÂÃÂÃÂ¦ Database: SQLite');
+  console.log('ÃÂÃÂÃÂÃÂ°ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¦ Database: SQLite');
 }
 
 function parsePriceTiersJson(raw) {
@@ -320,12 +328,29 @@ function hasSellerPrice(product) {
 }
 
 /**
- * LÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ¥y giÃÂÃÂÃÂÃÂ¡ nÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂn ÃÂÃÂÃÂÃÂ¡p dÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ¥ng cho ngÃÂÃÂÃÂÃÂ°ÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂi ÃÂÃÂÃÂÃÂang mua.
- * - KhÃÂÃÂÃÂÃÂ¡ch thÃÂÃÂÃÂÃÂ°ÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂng  -> product.price
- * - Seller        -> product.seller_price (nÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ¿u ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ£ cÃÂÃÂÃÂÃÂ i), chÃÂÃÂÃÂÃÂ°a cÃÂÃÂÃÂÃÂ i thÃÂÃÂÃÂÃÂ¬ rÃÂÃÂÃÂÃÂ¡i vÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ giÃÂÃÂÃÂÃÂ¡ thÃÂÃÂÃÂÃÂ°ÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂng
+ * LÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂºÃÂÃÂÃÂÃÂ¥y giÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ nÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂn ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡p dÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ¥ng cho ngÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ°ÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂi ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂang mua.
+ * - KhÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ch thÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ°ÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂng  -> product.price
+ * - Seller        -> product.seller_price (nÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂºÃÂÃÂÃÂÃÂ¿u ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ£ cÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ i), chÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ°a cÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ i thÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¬ rÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡i vÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ giÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ thÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ°ÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂng
  */
+function hasSellerVipPrice(product) {
+  if (!product) return false;
+  const sp = product.seller_vip_price;
+  if (sp === null || sp === undefined || sp === '') return false;
+  const n = Number(sp);
+  return Number.isFinite(n) && n >= 0;
+}
+
+function isVipSellerFlag(flag) {
+  if (flag === true) return false;
+  const t = String(flag || '').trim().toLowerCase();
+  return t === 'vip' || t === 'sellervip' || t === 'vipseller' || t === '2';
+}
+
 function getBaseUnitPrice(product, isSeller = false) {
-  if (isSeller && hasSellerPrice(product)) return Number(product.seller_price);
+  if (isSeller) {
+    if (isVipSellerFlag(isSeller) && hasSellerVipPrice(product)) return Number(product.seller_vip_price);
+    if (hasSellerPrice(product)) return Number(product.seller_price);
+  }
   return Number(product.price) || 0;
 }
 
@@ -337,7 +362,7 @@ function effectiveUnitPrice(product, quantity, isSeller = false) {
   const sorted = [...tiers].sort((a, b) => b.min - a.min);
   for (const t of sorted) {
     if (qty >= t.min) {
-      // Seller ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ£ cÃÂÃÂÃÂÃÂ³ giÃÂÃÂÃÂÃÂ¡ riÃÂÃÂÃÂÃÂªng: chÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ ÃÂÃÂÃÂÃÂn giÃÂÃÂÃÂÃÂ¡ sÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ khi nÃÂÃÂÃÂÃÂ³ cÃÂÃÂÃÂÃÂ²n rÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ» hÃÂÃÂÃÂÃÂ¡n giÃÂÃÂÃÂÃÂ¡ seller.
+      // Seller ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ£ cÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ³ giÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ riÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂªng: chÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂn giÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ sÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ khi nÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ³ cÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ²n rÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂºÃÂÃÂÃÂÃÂ» hÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡n giÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ seller.
       if (isSeller && Number(t.price) >= base) return base;
       return Number(t.price);
     }
@@ -353,12 +378,12 @@ function getUnitPrice(product, quantity, isSeller = false) {
   return effectiveUnitPrice(product, quantity, isSeller);
 }
 
-// ========== BLACKLIST (CÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ¤M NGÃÂÃÂÃÂÃÂ¯ÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂI DÃÂÃÂÃÂÃÂNG) ==========
+// ========== BLACKLIST (CÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂºÃÂÃÂÃÂÃÂ¤M NGÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¯ÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂI DÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂNG) ==========
 async function getBlacklist() {
   const rows = await queryAll('SELECT user_id, reason FROM blacklist');
   return rows.map(r => ({
     userId: String(r.user_id),
-    reason: r.reason || 'Vi phÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ¡m chÃÂÃÂÃÂÃÂ­nh sÃÂÃÂÃÂÃÂ¡ch'
+    reason: r.reason || 'Vi phÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂºÃÂÃÂÃÂÃÂ¡m chÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ­nh sÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ch'
   }));
 }
 
@@ -413,12 +438,12 @@ async function updateCategoryEmoji(id, customEmojiId) {
   return await queryRun('UPDATE categories SET custom_emoji_id = ? WHERE id = ?', [customEmojiId, id]);
 }
 
-/* Äá»i tÃªn / mÃ´ táº£ danh má»¥c (admin sá»­a trá»±c tiáº¿p trong panel) */
+/* ÃÂÃ¡Â»Âi tÃÂªn / mÃÂ´ tÃ¡ÂºÂ£ danh mÃ¡Â»Â¥c (admin sÃ¡Â»Â­a trÃ¡Â»Â±c tiÃ¡ÂºÂ¿p trong panel) */
 async function updateCategoryInfo(id, name, description) {
   return await queryRun('UPDATE categories SET name = ?, description = ? WHERE id = ?', [name, description, id]);
 }
 
-/* Äá»i icon riÃªng cho 1 sáº£n pháº©m (khÃ´ng áº£nh hÆ°á»ng sáº£n pháº©m khÃ¡c cÃ¹ng danh má»¥c) */
+/* ÃÂÃ¡Â»Âi icon riÃÂªng cho 1 sÃ¡ÂºÂ£n phÃ¡ÂºÂ©m (khÃÂ´ng Ã¡ÂºÂ£nh hÃÂ°Ã¡Â»Âng sÃ¡ÂºÂ£n phÃ¡ÂºÂ©m khÃÂ¡c cÃÂ¹ng danh mÃ¡Â»Â¥c) */
 async function updateProductEmoji(id, customEmojiId) {
   return await queryRun('UPDATE products SET custom_emoji_id = ? WHERE id = ?', [customEmojiId, id]);
 }
@@ -435,7 +460,7 @@ async function deleteCategory(id) {
 // ========== PRODUCTS ==========
 async function getAllProducts() {
   const rows = await queryAll(
-    `SELECT p.id, p.category_id, p.name, p.price, p.seller_price, p.description, p.price_tiers, p.custom_emoji_id, ${SQL_PRODUCTS_STOCK_SUB} FROM products p`
+    `SELECT p.id, p.category_id, p.name, p.price, p.seller_price, p.seller_vip_price, p.description, p.price_tiers, p.custom_emoji_id, ${SQL_PRODUCTS_STOCK_SUB} FROM products p`
   );
   return rows.map((row) => ({
     id: row.id,
@@ -445,6 +470,7 @@ async function getAllProducts() {
     description: row.description,
     price_tiers: parsePriceTiersJson(row.price_tiers),
     seller_price: (row.seller_price === null || row.seller_price === undefined || row.seller_price === '') ? null : parseInt(row.seller_price, 10),
+    seller_vip_price: (row.seller_vip_price === null || row.seller_vip_price === undefined || row.seller_vip_price === '') ? null : parseInt(row.seller_vip_price, 10),
     custom_emoji_id: row.custom_emoji_id || null,
     stock_count: parseInt(row.stock_count, 10) || 0
   }));
@@ -452,7 +478,7 @@ async function getAllProducts() {
 
 async function getProductsByCategory(categoryId) {
   const rows = await queryAll(
-    `SELECT p.id, p.category_id, p.name, p.price, p.seller_price, p.description, p.price_tiers, p.custom_emoji_id, ${SQL_PRODUCTS_STOCK_SUB} 
+    `SELECT p.id, p.category_id, p.name, p.price, p.seller_price, p.seller_vip_price, p.description, p.price_tiers, p.custom_emoji_id, ${SQL_PRODUCTS_STOCK_SUB} 
      FROM products p WHERE p.category_id = ?`,
     [categoryId]
   );
@@ -464,6 +490,7 @@ async function getProductsByCategory(categoryId) {
     description: row.description,
     price_tiers: parsePriceTiersJson(row.price_tiers),
     seller_price: (row.seller_price === null || row.seller_price === undefined || row.seller_price === '') ? null : parseInt(row.seller_price, 10),
+    seller_vip_price: (row.seller_vip_price === null || row.seller_vip_price === undefined || row.seller_vip_price === '') ? null : parseInt(row.seller_vip_price, 10),
     custom_emoji_id: row.custom_emoji_id || null,
     stock_count: parseInt(row.stock_count, 10) || 0
   }));
@@ -471,7 +498,7 @@ async function getProductsByCategory(categoryId) {
 
 async function getProduct(id) {
   const rows = await queryAll(
-    `SELECT p.id, p.category_id, p.name, p.price, p.seller_price, p.description, p.price_tiers, p.custom_emoji_id, ${SQL_PRODUCTS_STOCK_SUB}
+    `SELECT p.id, p.category_id, p.name, p.price, p.seller_price, p.seller_vip_price, p.description, p.price_tiers, p.custom_emoji_id, ${SQL_PRODUCTS_STOCK_SUB}
      FROM products p WHERE p.id = ?`,
     [id]
   );
@@ -485,6 +512,7 @@ async function getProduct(id) {
     description: row.description,
     price_tiers: parsePriceTiersJson(row.price_tiers),
     seller_price: (row.seller_price === null || row.seller_price === undefined || row.seller_price === '') ? null : parseInt(row.seller_price, 10),
+    seller_vip_price: (row.seller_vip_price === null || row.seller_vip_price === undefined || row.seller_vip_price === '') ? null : parseInt(row.seller_vip_price, 10),
     custom_emoji_id: row.custom_emoji_id || null,
     stock_count: parseInt(row.stock_count, 10) || 0
   };
@@ -512,7 +540,7 @@ async function addStock(productId, accountData, note = null) {
   return res.insertId || (res.lastInsertRowid !== undefined ? Number(res.lastInsertRowid) : null);
 }
 
-/* Ghi chÃº cho ÄÃºng lÃ´ acc vá»«a náº¡p (dÃ¹ng ngay sau khi addStock) */
+/* Ghi chÃÂº cho ÃÂÃÂºng lÃÂ´ acc vÃ¡Â»Â«a nÃ¡ÂºÂ¡p (dÃÂ¹ng ngay sau khi addStock) */
 async function setStockNote(stockIds, note) {
   if (!Array.isArray(stockIds) || !stockIds.length) return 0;
   const clean = (note === undefined || note === null || note === '') ? null : String(note).slice(0, 500);
@@ -524,7 +552,7 @@ async function setStockNote(stockIds, note) {
   return n;
 }
 
-/* TÃ¬m tÃ i khoáº£n trong kho theo email / user / máº­t kháº©u / chuá»i báº¥t ká»³ */
+/* TÃÂ¬m tÃÂ i khoÃ¡ÂºÂ£n trong kho theo email / user / mÃ¡ÂºÂ­t khÃ¡ÂºÂ©u / chuÃ¡Â»Âi bÃ¡ÂºÂ¥t kÃ¡Â»Â³ */
 async function searchStock(keyword, limit = 20) {
   const kw = '%' + String(keyword || '').trim().toLowerCase() + '%';
   const rows = await queryAll(
@@ -545,7 +573,7 @@ async function searchStock(keyword, limit = 20) {
   }));
 }
 
-/* ÄÆ¡n hÃ ng cÃ³ chá»©a chuá»i nÃ y trong dá»¯ liá»u ÄÃ£ giao (Äá» biáº¿t acc bÃ¡n cho ai) */
+/* ÃÂÃÂ¡n hÃÂ ng cÃÂ³ chÃ¡Â»Â©a chuÃ¡Â»Âi nÃÂ y trong dÃ¡Â»Â¯ liÃ¡Â»Âu ÃÂÃÂ£ giao (ÃÂÃ¡Â»Â biÃ¡ÂºÂ¿t acc bÃÂ¡n cho ai) */
 async function findOrdersByDelivered(keyword, limit = 5) {
   const kw = '%' + String(keyword || '').trim() + '%';
   const rows = await queryAll(
@@ -663,7 +691,7 @@ async function saveUser(id, firstName, username) {
       );
     }
   } catch (e) {
-    /* DB cÅ© chÆ°a cÃ³ cá»t last_active (migration bá» cháº·n quyá»n) -> váº«n pháº£i cho user dÃ¹ng bot */
+    /* DB cÃÂ© chÃÂ°a cÃÂ³ cÃ¡Â»Ât last_active (migration bÃ¡Â»Â chÃ¡ÂºÂ·n quyÃ¡Â»Ân) -> vÃ¡ÂºÂ«n phÃ¡ÂºÂ£i cho user dÃÂ¹ng bot */
     if (mode === 'mysql') {
       await queryRun(
         'INSERT INTO users (id, first_name, username) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE first_name = ?, username = ?',
@@ -679,15 +707,15 @@ async function saveUser(id, firstName, username) {
   }
 }
 
-/* Cáº­p nháº­t má»c "láº§n cuá»i sá»­ dá»¥ng" (má»i tin nháº¯n / má»i láº§n báº¥m nÃºt).
- * Chá» UPDATE, khÃ´ng táº¡o user má»i -> báº£ng users khÃ´ng bá» rÃ¡c. */
+/* CÃ¡ÂºÂ­p nhÃ¡ÂºÂ­t mÃ¡Â»Âc "lÃ¡ÂºÂ§n cuÃ¡Â»Âi sÃ¡Â»Â­ dÃ¡Â»Â¥ng" (mÃ¡Â»Âi tin nhÃ¡ÂºÂ¯n / mÃ¡Â»Âi lÃ¡ÂºÂ§n bÃ¡ÂºÂ¥m nÃÂºt).
+ * ChÃ¡Â»Â UPDATE, khÃÂ´ng tÃ¡ÂºÂ¡o user mÃ¡Â»Âi -> bÃ¡ÂºÂ£ng users khÃÂ´ng bÃ¡Â»Â rÃÂ¡c. */
 async function touchUser(userId) {
   try {
     await queryRun('UPDATE users SET last_active = ? WHERE id = ?', [Date.now(), userId]);
   } catch (_) {}
 }
 
-/* NgÃ y tham gia bot + láº§n cuá»i sá»­ dá»¥ng (ms) */
+/* NgÃÂ y tham gia bot + lÃ¡ÂºÂ§n cuÃ¡Â»Âi sÃ¡Â»Â­ dÃ¡Â»Â¥ng (ms) */
 async function getUserActivity(userId) {
   const rows = await queryAll('SELECT created_at, last_active FROM users WHERE id = ?', [userId]);
   if (!rows || !rows.length) return { created_at_ms: 0, last_active_ms: 0 };
@@ -723,34 +751,51 @@ async function updateSellerPrice(id, price) {
   await queryRun('UPDATE products SET seller_price = ? WHERE id = ?', [Number.isFinite(value) ? value : null, id]);
 }
 
-// ========== SELLER (ÃÂÃÂÃÂÃÂÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ I LÃÂÃÂÃÂÃÂ / CÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂNG TÃÂÃÂÃÂÃÂC VIÃÂÃÂÃÂÃÂN) ==========
+async function updateSellerVipPrice(id, price) {
+  const value = (price === null || price === undefined || price === '') ? null : parseInt(price, 10);
+  await queryRun('UPDATE products SET seller_vip_price = ? WHERE id = ?', [Number.isFinite(value) ? value : null, id]);
+}
+
+// ========== SELLER (ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂºÃÂÃÂÃÂÃÂ I LÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ / CÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂNG TÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂC VIÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂN) ==========
+function normalizeSellerType(t) {
+  return String(t || '').trim().toLowerCase() === 'vip' ? 'vip' : 'bt';
+}
+
 async function getAllSellers() {
-  const rows = await queryAll('SELECT user_id, name FROM sellers');
+  const rows = await queryAll('SELECT user_id, name, type FROM sellers');
   return rows.map(r => ({
     userId: String(r.user_id),
-    name: r.name || null
+    name: r.name || null,
+    type: normalizeSellerType(r.type)
   }));
 }
 
 async function getSeller(userId) {
   const uid = String(userId).trim();
-  const rows = await queryAll('SELECT user_id, name FROM sellers WHERE user_id = ?', [uid]);
+  const rows = await queryAll('SELECT user_id, name, type FROM sellers WHERE user_id = ?', [uid]);
   if (!rows.length) return null;
-  return { userId: String(rows[0].user_id), name: rows[0].name || null };
+  return { userId: String(rows[0].user_id), name: rows[0].name || null, type: normalizeSellerType(rows[0].type) };
 }
 
-async function addSeller(userId, name = null) {
+async function addSeller(userId, name = null, type = 'bt') {
   const uid = String(userId).trim();
+  const t = normalizeSellerType(type);
   if (mode === 'mysql') {
     return await queryRun(
-      'INSERT INTO sellers (user_id, name) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = ?',
-      [uid, name, name]
+      'INSERT INTO sellers (user_id, name, type) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE name = ?, type = ?',
+      [uid, name, t, name, t]
     );
   }
   return await queryRun(
-    'INSERT INTO sellers (user_id, name) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET name = excluded.name',
-    [uid, name]
+    'INSERT INTO sellers (user_id, name, type) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET name = excluded.name, type = excluded.type',
+    [uid, name, t]
   );
+}
+
+async function setSellerType(userId, type = 'bt') {
+  const uid = String(userId).trim();
+  const t = normalizeSellerType(type);
+  return await queryRun('UPDATE sellers SET type = ? WHERE user_id = ?', [t, uid]);
 }
 
 async function removeSeller(userId) {
@@ -846,7 +891,7 @@ async function getTodayRevenue() {
       today_revenue: parseInt(row.today_revenue, 10) || 0
     };
   } catch (e) {
-    console.error('LÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂi tÃÂÃÂÃÂÃÂ­nh doanh thu hÃÂÃÂÃÂÃÂ´m nay:', e.message);
+    console.error('LÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂi tÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ­nh doanh thu hÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ´m nay:', e.message);
     return { today_orders: 0, today_revenue: 0 };
   }
 }
@@ -868,7 +913,7 @@ async function getRecentOrders(limit = 20) {
     product_name: row.name,
     total_price: row.total_price,
     quantity: row.quantity || 1,
-    user_name: row.first_name || 'KhÃÂÃÂÃÂÃÂ¡ch',
+    user_name: row.first_name || 'KhÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ch',
     created_at: row.created_at
   }));
 }
@@ -879,7 +924,7 @@ async function getOrdersCount() {
     const rows = await queryAll('SELECT COUNT(*) AS c FROM orders');
     return parseInt(rows?.[0]?.c, 10) || 0;
   } catch (e) {
-    console.error('LÃÂ¡ÃÂ»ÃÂi ÃÂÃÂÃÂ¡ÃÂºÃÂ¿m ÃÂÃÂÃÂÃÂ¡n hÃÂÃÂ ng:', e.message);
+    console.error('LÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂi ÃÂÃÂÃÂÃÂÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ¿m ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡n hÃÂÃÂÃÂÃÂ ng:', e.message);
     return 0;
   }
 }
@@ -902,12 +947,12 @@ async function getOrdersPage(offset = 0, limit = 12) {
     product_name: row.name,
     total_price: row.total_price,
     quantity: row.quantity || 1,
-    user_name: row.first_name || 'KhÃÂÃÂ¡ch',
+    user_name: row.first_name || 'KhÃÂÃÂÃÂÃÂ¡ch',
     created_at: row.created_at
   }));
 }
 
-/* Doanh thu cÃÂ¡ÃÂ»ÃÂ§a MÃÂ¡ÃÂ»ÃÂT ngÃÂÃÂ y (UTC+7) */
+/* Doanh thu cÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ§a MÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂT ngÃÂÃÂÃÂÃÂ y (UTC+7) */
 async function getRevenueForDay(dayStr) {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(String(dayStr || '')) ? String(dayStr) : null;
   if (!day) return { day: null, orders: 0, revenue: 0 };
@@ -930,12 +975,12 @@ async function getRevenueForDay(dayStr) {
     const row = rows?.[0] || {};
     return { day, orders: parseInt(row.c, 10) || 0, revenue: parseInt(row.total, 10) || 0 };
   } catch (e) {
-    console.error('LÃÂ¡ÃÂ»ÃÂi doanh thu theo ngÃÂÃÂ y:', e.message);
+    console.error('LÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂi doanh thu theo ngÃÂÃÂÃÂÃÂ y:', e.message);
     return { day, orders: 0, revenue: 0 };
   }
 }
 
-/* Doanh thu tÃÂ¡ÃÂ»ÃÂ«ng ngÃÂÃÂ y trong MÃÂ¡ÃÂ»ÃÂT thÃÂÃÂ¡ng -> [{ day, orders, revenue }] */
+/* Doanh thu tÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ«ng ngÃÂÃÂÃÂÃÂ y trong MÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂT thÃÂÃÂÃÂÃÂ¡ng -> [{ day, orders, revenue }] */
 async function getRevenueMonth(monthStr) {
   const month = /^\d{4}-\d{2}$/.test(String(monthStr || '')) ? String(monthStr) : null;
   if (!month) return [];
@@ -969,20 +1014,20 @@ async function getRevenueMonth(monthStr) {
     }
     return Array.from(bucket.values()).sort((a, b) => (a.day < b.day ? -1 : 1));
   } catch (e) {
-    console.error('LÃÂ¡ÃÂ»ÃÂi doanh thu theo thÃÂÃÂ¡ng:', e.message);
+    console.error('LÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂi doanh thu theo thÃÂÃÂÃÂÃÂ¡ng:', e.message);
     return [];
   }
 }
 
 
-/* ---------- XÃÂÃÂ¡c minh ngÃÂÃÂ°ÃÂ¡ÃÂ»ÃÂi dÃÂÃÂ¹ng (captcha lÃÂ¡ÃÂºÃÂ§n ÃÂÃÂÃÂ¡ÃÂºÃÂ§u) ---------- */
+/* ---------- XÃÂÃÂÃÂÃÂ¡c minh ngÃÂÃÂÃÂÃÂ°ÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂi dÃÂÃÂÃÂÃÂ¹ng (captcha lÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ§n ÃÂÃÂÃÂÃÂÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ§u) ---------- */
 async function isUserVerified(userId) {
   try {
     const rows = await queryAll('SELECT verified FROM users WHERE id = ?', [userId]);
     if (!rows || rows.length === 0) return false;
     return parseInt(rows[0].verified, 10) === 1;
   } catch (e) {
-    // fail-open: thiÃÂ¡ÃÂºÃÂ¿u cÃÂ¡ÃÂ»ÃÂt / DB lÃÂ¡ÃÂ»ÃÂi thÃÂÃÂ¬ khÃÂÃÂ´ng ÃÂÃÂÃÂÃÂ°ÃÂ¡ÃÂ»ÃÂ£c khoÃÂÃÂ¡ ngÃÂÃÂ°ÃÂ¡ÃÂ»ÃÂi dÃÂÃÂ¹ng
+    // fail-open: thiÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ¿u cÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂt / DB lÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂi thÃÂÃÂÃÂÃÂ¬ khÃÂÃÂÃÂÃÂ´ng ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ°ÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ£c khoÃÂÃÂÃÂÃÂ¡ ngÃÂÃÂÃÂÃÂ°ÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂi dÃÂÃÂÃÂÃÂ¹ng
     return true;
   }
 }
@@ -1017,7 +1062,7 @@ async function keepAlive() {
     if (mode === 'mysql') await pool.query('SELECT 1');
     else if (sqliteDb) sqliteDb.prepare('SELECT 1').get();
   } catch (error) {
-    console.error('ÃÂÃÂ¢ÃÂÃÂÃÂÃÂ Database keep-alive failed:', error.message);
+    console.error('ÃÂÃÂÃÂÃÂ¢ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ Database keep-alive failed:', error.message);
   }
 }
 
@@ -1076,6 +1121,20 @@ async function createDeposit(userId, amount, content) {
   return { id: result.insertId, createdAt };
 }
 
+async function getDepositById(id) {
+  const rows = await queryAll('SELECT * FROM deposits WHERE id = ?', [id]);
+  if (!rows || rows.length === 0) return null;
+  const r = rows[0];
+  return {
+    id: r.id,
+    userId: String(r.user_id),
+    amount: parseInt(r.amount, 10) || 0,
+    content: r.content,
+    status: r.status,
+    createdAt: r.created_at
+  };
+}
+
 async function getPendingDeposits() {
   const rows = await queryAll("SELECT id, user_id, amount, content, created_at FROM deposits WHERE status = 'pending'");
   return rows.map((r) => ({
@@ -1109,7 +1168,7 @@ async function getUserDepositStats(userId) {
   return { totalDeposit, monthDeposit };
 }
 
-// HÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ trÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ£ cÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂng dÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂn doanh sÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ khi mua trÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ±c tiÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ¿p (vÃÂÃÂÃÂÃÂ­ hoÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ·c QR) vÃÂÃÂÃÂÃÂ o top thÃÂÃÂÃÂÃÂ¡ng
+// HÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ trÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ£ cÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂng dÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂn doanh sÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ khi mua trÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ±c tiÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂºÃÂÃÂÃÂÃÂ¿p (vÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ­ hoÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂºÃÂÃÂÃÂÃÂ·c QR) vÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ o top thÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ng
 async function addDepositOrSpend(userId, amount) {
   const addAmount = parseInt(amount, 10) || 0;
   if (addAmount <= 0) return;
@@ -1120,7 +1179,7 @@ async function addDepositOrSpend(userId, amount) {
   );
 }
 
-// TÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ± ÃÂÃÂÃÂÃÂÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂng reset theo thÃÂÃÂÃÂÃÂ¡ng hiÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂn tÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ¡i (lÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂc tÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ« ngÃÂÃÂÃÂÃÂ y 1 hÃÂÃÂÃÂÃÂ ng thÃÂÃÂÃÂÃÂ¡ng, loÃÂÃÂ¡ÃÂÃÂºÃÂÃÂ¡i trÃÂÃÂ¡ÃÂÃÂ»ÃÂÃÂ« Admin)
+// TÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ± ÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂng reset theo thÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ng hiÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂn tÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂºÃÂÃÂÃÂÃÂ¡i (lÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂc tÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ« ngÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ y 1 hÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ ng thÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ng, loÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂºÃÂÃÂÃÂÃÂ¡i trÃÂÃÂÃÂÃÂ¡ÃÂÃÂÃÂÃÂ»ÃÂÃÂÃÂÃÂ« Admin)
 async function getTopDeposits(limit = 10) {
   const safeLimit = Math.max(1, parseInt(limit, 10) || 10);
   const now = new Date();
@@ -1148,21 +1207,21 @@ async function getTopDeposits(limit = 10) {
 
   return rows.map((r) => ({
     id: r.id,
-    name: r.first_name || 'KhÃÂÃÂÃÂÃÂ¡ch',
+    name: r.first_name || 'KhÃÂÃÂÃÂÃÂÃÂÃÂÃÂÃÂ¡ch',
     username: r.username || '',
     total: parseInt(r.total_deposited, 10) || 0
   }));
 }
 
 /* ==================================================================
- * TRA CÃ¡Â»Â¨U / QUÃ¡ÂºÂ¢N LÃÂ MÃ¡Â»ÂT NGÃÂ¯Ã¡Â»ÂI DÃÂNG (admin tÃÂ¬m user)
+ * TRA CÃÂ¡ÃÂ»ÃÂ¨U / QUÃÂ¡ÃÂºÃÂ¢N LÃÂÃÂ MÃÂ¡ÃÂ»ÃÂT NGÃÂÃÂ¯ÃÂ¡ÃÂ»ÃÂI DÃÂÃÂNG (admin tÃÂÃÂ¬m user)
  * ------------------------------------------------------------------ */
 
-/* created_at khÃÂ¡c nhau tuÃ¡Â»Â³ engine:
- *  - SQLite: "YYYY-MM-DD HH:MM:SS" (giÃ¡Â»Â UTC, do CURRENT_TIMESTAMP)
- *  - MySQL : trÃ¡ÂºÂ£ vÃ¡Â»Â object Date
- *  - orders/deposits: sÃ¡Â»Â ms (BIGINT)
- * ÃÂÃÂ°a hÃ¡ÂºÂ¿t vÃ¡Â»Â ms ÃÂÃ¡Â»Â tÃÂ­nh "ÃÂÃÂ£ dÃÂ¹ng bot bao nhiÃÂªu ngÃÂ y" cho chÃÂ­nh xÃÂ¡c. */
+/* created_at khÃÂÃÂ¡c nhau tuÃÂ¡ÃÂ»ÃÂ³ engine:
+ *  - SQLite: "YYYY-MM-DD HH:MM:SS" (giÃÂ¡ÃÂ»ÃÂ UTC, do CURRENT_TIMESTAMP)
+ *  - MySQL : trÃÂ¡ÃÂºÃÂ£ vÃÂ¡ÃÂ»ÃÂ object Date
+ *  - orders/deposits: sÃÂ¡ÃÂ»ÃÂ ms (BIGINT)
+ * ÃÂÃÂÃÂÃÂ°a hÃÂ¡ÃÂºÃÂ¿t vÃÂ¡ÃÂ»ÃÂ ms ÃÂÃÂÃÂ¡ÃÂ»ÃÂ tÃÂÃÂ­nh "ÃÂÃÂÃÂÃÂ£ dÃÂÃÂ¹ng bot bao nhiÃÂÃÂªu ngÃÂÃÂ y" cho chÃÂÃÂ­nh xÃÂÃÂ¡c. */
 function toTimestampMs(value) {
   if (value === null || value === undefined || value === '') return 0;
   if (value instanceof Date) {
@@ -1205,7 +1264,7 @@ async function getUserById(userId) {
   };
 }
 
-/* TÃÂ¬m gÃ¡ÂºÂ§n ÃÂÃÂºng: UID (chuÃ¡Â»Âi sÃ¡Â»Â), @username, tÃÂªn hiÃ¡Â»Ân thÃ¡Â»Â */
+/* TÃÂÃÂ¬m gÃÂ¡ÃÂºÃÂ§n ÃÂÃÂÃÂÃÂºng: UID (chuÃÂ¡ÃÂ»ÃÂi sÃÂ¡ÃÂ»ÃÂ), @username, tÃÂÃÂªn hiÃÂ¡ÃÂ»ÃÂn thÃÂ¡ÃÂ»ÃÂ */
 async function findUsersByKeyword(keyword, limit = 12) {
   const kw = String(keyword || '').trim().replace(/^@/, '');
   if (!kw) return [];
@@ -1236,7 +1295,7 @@ async function findUsersByKeyword(keyword, limit = 12) {
   }));
 }
 
-/* LÃ¡Â»Âch sÃ¡Â»Â­ nÃ¡ÂºÂ¡p gÃ¡ÂºÂ§n nhÃ¡ÂºÂ¥t (mÃ¡Â»Âi trÃ¡ÂºÂ¡ng thÃÂ¡i, mÃ¡Â»Âi nhÃ¡ÂºÂ¥t trÃÂ°Ã¡Â»Âc) */
+/* LÃÂ¡ÃÂ»ÃÂch sÃÂ¡ÃÂ»ÃÂ­ nÃÂ¡ÃÂºÃÂ¡p gÃÂ¡ÃÂºÃÂ§n nhÃÂ¡ÃÂºÃÂ¥t (mÃÂ¡ÃÂ»ÃÂi trÃÂ¡ÃÂºÃÂ¡ng thÃÂÃÂ¡i, mÃÂ¡ÃÂ»ÃÂi nhÃÂ¡ÃÂºÃÂ¥t trÃÂÃÂ°ÃÂ¡ÃÂ»ÃÂc) */
 async function getUserDepositHistory(userId, limit = 40) {
   const safeLimit = Math.max(1, Math.min(200, parseInt(limit, 10) || 40));
   const rows = await queryAll(
@@ -1253,9 +1312,9 @@ async function getUserDepositHistory(userId, limit = 40) {
   }));
 }
 
-/* TÃ¡Â»Âng hÃ¡Â»Â£p nÃ¡ÂºÂ¡p: chÃ¡Â»Â tÃÂ­nh 'completed' vÃÂ o tÃ¡Â»Âng, pending tÃÂ¡ch riÃÂªng.
- * 'DIRECT_SPEND' lÃÂ  ÃÂÃÂ¡n mua trÃ¡ÂºÂ£ trÃ¡Â»Â±c tiÃ¡ÂºÂ¿p (khÃÂ´ng phÃ¡ÂºÂ£i nÃ¡ÂºÂ¡p vÃÂ­) -> ÃÂÃ¡ÂºÂ¿m riÃÂªng,
- * ÃÂÃ¡Â»Â "SÃ¡Â»Â LÃ¡ÂºÂ¦N NÃ¡ÂºÂ P" khÃÂ´ng bÃ¡Â»Â ÃÂÃ¡Â»Âi lÃÂªn so vÃ¡Â»Âi thÃ¡Â»Â±c tÃ¡ÂºÂ¿. */
+/* TÃÂ¡ÃÂ»ÃÂng hÃÂ¡ÃÂ»ÃÂ£p nÃÂ¡ÃÂºÃÂ¡p: chÃÂ¡ÃÂ»ÃÂ tÃÂÃÂ­nh 'completed' vÃÂÃÂ o tÃÂ¡ÃÂ»ÃÂng, pending tÃÂÃÂ¡ch riÃÂÃÂªng.
+ * 'DIRECT_SPEND' lÃÂÃÂ  ÃÂÃÂÃÂÃÂ¡n mua trÃÂ¡ÃÂºÃÂ£ trÃÂ¡ÃÂ»ÃÂ±c tiÃÂ¡ÃÂºÃÂ¿p (khÃÂÃÂ´ng phÃÂ¡ÃÂºÃÂ£i nÃÂ¡ÃÂºÃÂ¡p vÃÂÃÂ­) -> ÃÂÃÂÃÂ¡ÃÂºÃÂ¿m riÃÂÃÂªng,
+ * ÃÂÃÂÃÂ¡ÃÂ»ÃÂ "SÃÂ¡ÃÂ»ÃÂ LÃÂ¡ÃÂºÃÂ¦N NÃÂ¡ÃÂºÃÂ P" khÃÂÃÂ´ng bÃÂ¡ÃÂ»ÃÂ ÃÂÃÂÃÂ¡ÃÂ»ÃÂi lÃÂÃÂªn so vÃÂ¡ÃÂ»ÃÂi thÃÂ¡ÃÂ»ÃÂ±c tÃÂ¡ÃÂºÃÂ¿. */
 async function getUserDepositSummary(userId) {
   const rows = await queryAll(
     `SELECT status, content, COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS total
@@ -1298,7 +1357,7 @@ async function getUserDepositSummary(userId) {
   };
 }
 
-/* ÃÂÃÂ¡n ÃÂÃÂ£ mua (chÃ¡Â»Â ÃÂÃÂ¡n completed) */
+/* ÃÂÃÂÃÂÃÂ¡n ÃÂÃÂÃÂÃÂ£ mua (chÃÂ¡ÃÂ»ÃÂ ÃÂÃÂÃÂÃÂ¡n completed) */
 async function getUserOrderStats(userId) {
   const rows = await queryAll(
     `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_price), 0) AS total, MAX(created_at) AS last_at
@@ -1313,7 +1372,7 @@ async function getUserOrderStats(userId) {
   };
 }
 
-/* LÃ¡ÂºÂ§n hoÃ¡ÂºÂ¡t ÃÂÃ¡Â»Âng cuÃ¡Â»Âi: max(ÃÂÃÂ¡n hÃÂ ng, giao dÃ¡Â»Âch nÃ¡ÂºÂ¡p, ngÃÂ y tÃ¡ÂºÂ¡o tÃÂ i khoÃ¡ÂºÂ£n) */
+/* LÃÂ¡ÃÂºÃÂ§n hoÃÂ¡ÃÂºÃÂ¡t ÃÂÃÂÃÂ¡ÃÂ»ÃÂng cuÃÂ¡ÃÂ»ÃÂi: max(ÃÂÃÂÃÂÃÂ¡n hÃÂÃÂ ng, giao dÃÂ¡ÃÂ»ÃÂch nÃÂ¡ÃÂºÃÂ¡p, ngÃÂÃÂ y tÃÂ¡ÃÂºÃÂ¡o tÃÂÃÂ i khoÃÂ¡ÃÂºÃÂ£n) */
 async function getUserLastActivity(userId, createdAtMs = 0) {
   const depRows = await queryAll('SELECT MAX(created_at) AS last_at FROM deposits WHERE user_id = ?', [userId]);
   const ordRows = await queryAll('SELECT MAX(created_at) AS last_at FROM orders WHERE user_id = ?', [userId]);
@@ -1322,9 +1381,9 @@ async function getUserLastActivity(userId, createdAtMs = 0) {
   return Math.max(a, b, toTimestampMs(createdAtMs));
 }
 
-/* CÃ¡Â»Âng / trÃ¡Â»Â« sÃ¡Â»Â dÃÂ° theo chÃÂªnh lÃ¡Â»Âch (admin bÃ¡ÂºÂ¥m +500.000 / -500.000).
- * delta > 0: cÃ¡Â»Âng; delta < 0: trÃ¡Â»Â«, khÃÂ´ng cho ÃÂ¢m vÃÂ­.
- * TrÃ¡ÂºÂ£ vÃ¡Â»Â { ok, reason, before, balance, applied } */
+/* CÃÂ¡ÃÂ»ÃÂng / trÃÂ¡ÃÂ»ÃÂ« sÃÂ¡ÃÂ»ÃÂ dÃÂÃÂ° theo chÃÂÃÂªnh lÃÂ¡ÃÂ»ÃÂch (admin bÃÂ¡ÃÂºÃÂ¥m +500.000 / -500.000).
+ * delta > 0: cÃÂ¡ÃÂ»ÃÂng; delta < 0: trÃÂ¡ÃÂ»ÃÂ«, khÃÂÃÂ´ng cho ÃÂÃÂ¢m vÃÂÃÂ­.
+ * TrÃÂ¡ÃÂºÃÂ£ vÃÂ¡ÃÂ»ÃÂ { ok, reason, before, balance, applied } */
 async function adjustUserBalance(userId, delta) {
   const applied = Math.trunc(Number(delta));
   const before = await getUserBalance(userId);
@@ -1340,8 +1399,8 @@ async function adjustUserBalance(userId, delta) {
 }
 
 /* ==================================================================
- * KHUYáº¾N MÃI Náº P TIá»N (admin tá»± cÃ i / tá»± xoÃ¡)
- * VÃ­ dá»¥: náº¡p tá»« 500.000Ä trá» lÃªn -> thÆ°á»ng 2%
+ * KHUYÃ¡ÂºÂ¾N MÃÂI NÃ¡ÂºÂ P TIÃ¡Â»ÂN (admin tÃ¡Â»Â± cÃÂ i / tÃ¡Â»Â± xoÃÂ¡)
+ * VÃÂ­ dÃ¡Â»Â¥: nÃ¡ÂºÂ¡p tÃ¡Â»Â« 500.000ÃÂ trÃ¡Â»Â lÃÂªn -> thÃÂ°Ã¡Â»Âng 2%
  * ================================================================== */
 async function getPromotions(activeOnly = false) {
   const sql = 'SELECT id, min_amount, percent, note, active, created_at FROM promotions'
@@ -1374,7 +1433,7 @@ async function togglePromotion(id, active) {
   await queryRun('UPDATE promotions SET active = ? WHERE id = ?', [active ? 1 : 0, id]);
 }
 
-/* Má»©c thÆ°á»ng tá»t nháº¥t Äang báº­t cho sá» tiá»n náº¡p nÃ y */
+/* MÃ¡Â»Â©c thÃÂ°Ã¡Â»Âng tÃ¡Â»Ât nhÃ¡ÂºÂ¥t ÃÂang bÃ¡ÂºÂ­t cho sÃ¡Â»Â tiÃ¡Â»Ân nÃ¡ÂºÂ¡p nÃÂ y */
 async function getBestPromotion(amount) {
   const rows = await getPromotions(true);
   let best = null;
@@ -1386,7 +1445,7 @@ async function getBestPromotion(amount) {
   return best;
 }
 
-/* ================= CÃI Äáº¶T DÃNG CHUNG (key/value) ================= */
+/* ================= CÃÂI ÃÂÃ¡ÂºÂ¶T DÃÂNG CHUNG (key/value) ================= */
 async function getSetting(skey, fallback = null) {
   try {
     const rows = await queryAll(`SELECT svalue FROM settings WHERE skey = ?`, [skey]);
@@ -1458,10 +1517,13 @@ module.exports = {
   updateProduct,
   updatePriceTiers,
   updateSellerPrice,
+  updateSellerVipPrice,
   getAllSellers,
   getSeller,
   addSeller,
+  setSellerType,
   removeSeller,
+  hasSellerVipPrice,
   getBaseUnitPrice,
   getStockByProduct,
   getOrderHistory,
@@ -1484,6 +1546,7 @@ module.exports = {
   useSpin,
   createDeposit,
   getPendingDeposits,
+  getDepositById,
   updateDepositStatus,
   getUserDepositStats,
   addDepositOrSpend,
