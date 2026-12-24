@@ -926,6 +926,7 @@ const formatPrice = (price) => (price || 0).toLocaleString('vi-VN') + 'đ';
 const isAdmin = (userId) => config.ADMIN_IDS.map(id => id.toString()).includes(String(userId));
 const getFullName = (user) => (user.first_name + (user.last_name ? ' ' + user.last_name : '')).trim();
 const ORDER_TIMEOUT_MS = 20 * 60 * 1000;
+const DEPOSIT_TIMEOUT_MS = 15 * 60 * 1000; // hoa don nap tien het han sau 15 phút
 const BOT_START_TIME = Date.now();
 
 const FEEDBACK_CHANNEL_ID = '@feedbackhvnt';
@@ -945,23 +946,70 @@ function getBanReason(userId) {
 }
 
 /* ===================== SELLER (GIÁ RIÊNG CHO ĐẠI LÝ) ===================== */
-const SELLER_MAP = new Map(); // userId -> name
+/* 2 tầng đại lý: 'vip' (SELLER VIP -> seller_vip_price) và 'bt' (SELLER BT -> seller_price) */
+const SELLER_MAP = new Map(); // userId -> name (tất cả seller)
+const SELLER_TYPE_MAP = new Map(); // userId -> 'vip' | 'bt'
+
+function normalizeSellerType(t) {
+  return String(t || '').trim().toLowerCase() === 'vip' ? 'vip' : 'bt';
+}
+
+function setSellerLocalCache(userId, name, type) {
+  const uid = String(userId).trim();
+  SELLER_MAP.set(uid, name || null);
+  SELLER_TYPE_MAP.set(uid, normalizeSellerType(type));
+}
+
+function removeSellerLocalCache(userId) {
+  const uid = String(userId).trim();
+  SELLER_MAP.delete(uid);
+  SELLER_TYPE_MAP.delete(uid);
+}
 
 function isSeller(userId) {
-  return SELLER_MAP.has(String(userId).trim());
+  const uid = String(userId).trim();
+  return SELLER_MAP.has(uid) || SELLER_TYPE_MAP.has(uid);
+}
+
+function sellerTierFor(userId) {
+  const uid = String(userId).trim();
+  if (!SELLER_MAP.has(uid) && !SELLER_TYPE_MAP.has(uid)) return false;
+  return SELLER_TYPE_MAP.get(uid) === 'vip' ? 'vip' : 'bt';
+}
+
+function isVipSeller(userId) {
+  return sellerTierFor(userId) === 'vip';
+}
+
+function hasBtSellerPrice(product) {
+  if (!product) return false;
+  const v = product.seller_price;
+  if (v === null || v === undefined || v === '') return false;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0;
+}
+
+function hasVipSellerPrice(product) {
+  if (!product) return false;
+  const v = product.seller_vip_price;
+  if (v === null || v === undefined || v === '') return false;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0;
 }
 
 function getSellerName(userId) {
   return SELLER_MAP.get(String(userId).trim()) || null;
 }
 
-// Giá nền hiển thị/tính tiền cho người đang xem (seller dùng giá seller nếu có)
+// Giá nền hiển thị/tính tiền cho người đang xem.
+// sellerFlag: false = khách thường | 'bt' = SELLER BT | 'vip' = SELLER VIP
 function basePriceFor(product, sellerFlag = false) {
   if (!product) return 0;
-  if (sellerFlag && product.seller_price !== null && product.seller_price !== undefined && product.seller_price !== '') {
-    const n = Number(product.seller_price);
-    if (Number.isFinite(n) && n >= 0) return n;
+  const tier = String(sellerFlag === true ? 'bt' : (sellerFlag || '')).trim().toLowerCase();
+  if (tier === 'vip' || tier === 'sellervip') {
+    if (hasVipSellerPrice(product)) return Number(product.seller_vip_price);
   }
+  if (tier && hasBtSellerPrice(product)) return Number(product.seller_price);
   return Number(product.price) || 0;
 }
 
@@ -3557,33 +3605,85 @@ function generateSellersCard(sellers, products) {
   return canvas.toBuffer('image/png');
 }
 
-async function sendSellerList(bot, chatId, messageId = null) {
-  const sellers = await db.getAllSellers();
+async function sendSellerList(bot, chatId, messageId = null, mode = 'all') {
+  const sellersRaw = await db.getAllSellers();
+  const sellers = sellersRaw.map(sl => ({
+    userId: String(sl.userId),
+    name: sl.name || null,
+    type: normalizeSellerType(sl.type)
+  }));
   const products = await db.getAllProducts();
   const buffer = generateSellersCard(sellers, products);
 
-  const pricedCount = products.filter(p => p.seller_price !== null && p.seller_price !== undefined && p.seller_price !== '').length;
+  const vipList = sellers.filter(s => s.type === 'vip');
+  const btList = sellers.filter(s => s.type !== 'vip');
+  const pricedBt = products.filter(p => hasBtSellerPrice(p)).length;
+  const pricedVip = products.filter(p => hasVipSellerPrice(p)).length;
 
-  /* ===== HIỂN THỊ TOÀN BỘ SELLER (không cắt bớt) ===== */
-  const lineArr = sellers.map((sl, i) =>
-    `\n ${i + 1}. <b>${esc(sl.name || '(chưa tên)')}</b> — <code>${sl.userId}</code>`
-  );
+  const rowOf = (sl, i) => `\n ${i + 1}. <b>${esc(sl.name || '(chưa tên)')}</b> — <code>${sl.userId}</code>`;
 
-  const capHead =
+  const vipSection =
+`\n👑 <b>SELLER VIP</b> (${vipList.length})
+─────────────────────────` +
+    (vipList.length ? vipList.map(rowOf).join('') : '\n <i>Chưa có seller VIP nào.</i>') + '\n';
+
+  const btSection =
+`\n👤 <b>SELLER BT</b> (${btList.length})
+─────────────────────────` +
+    (btList.length ? btList.map(rowOf).join('') : '\n <i>Chưa có seller BT nào.</i>') + '\n';
+
+  let capHead;
+  if (mode === 'vip') {
+    capHead =
+`👑 <b>DANH SÁCH SELLER VIP</b>
+─────────────────────────
+ ├ Tổng seller VIP: <b>${vipList.length}</b>
+ ├ Sản phẩm đã cài giá VIP: <b>${pricedVip}/${products.length}</b>
+ ╰ Quyền lợi: mua hàng theo <b>giá seller VIP</b>
+─────────────────────────`;
+  } else if (mode === 'bt') {
+    capHead =
+`👤 <b>DANH SÁCH SELLER BT</b>
+─────────────────────────
+ ├ Tổng seller BT: <b>${btList.length}</b>
+ ├ Sản phẩm đã cài giá BT: <b>${pricedBt}/${products.length}</b>
+ ╰ Quyền lợi: mua hàng theo <b>giá seller</b>
+─────────────────────────`;
+  } else {
+    capHead =
 `<tg-emoji emoji-id="5280612576185565531">👤</tg-emoji> <b>DANH SÁCH SELLER</b>
 ─────────────────────────
  ├ Tổng seller: <b>${sellers.length}</b>
- ├ Sản phẩm đã cài giá seller: <b>${pricedCount}/${products.length}</b>
- ╰ Quyền lợi: mua hàng theo <b>giá seller</b> thay vì giá khách thường
+ ├ 👑 Seller VIP: <b>${vipList.length}</b> · 👤 Seller BT: <b>${btList.length}</b>
+ ├ Sản phẩm đã cài giá BT: <b>${pricedBt}/${products.length}</b>
+ ╰ Sản phẩm đã cài giá VIP: <b>${pricedVip}/${products.length}</b>
 ─────────────────────────`;
-  const capTail = `\n─────────────────────────\n<i>Thêm: /addseller &lt;UID&gt; [tên] · Xóa: /delseller &lt;UID&gt;</i>`;
+  }
+
+  const capTail = `\n─────────────────────────\n<i>Thêm VIP: /addsellervip &lt;UID&gt; [tên] · Thêm BT: /addseller &lt;UID&gt; [tên] · Xóa: /delseller &lt;UID&gt;</i>`;
+
+  const textParts = [];
+  if (mode === 'all' || mode === 'vip') textParts.push(vipSection);
+  if (mode === 'all' || mode === 'bt') textParts.push(btSection);
+  const fullText = capHead + textParts.join('') + capTail;
 
   const keyboard = [];
-  /* Mỗi seller 1 nút để xem lịch sử nạp / chi tiêu của chính seller đó (2 nút / hàng) */
-  const histBtns = sellers.slice(0, 90).map((sl) => {
+  /* Chỉnh giá VIP ngay trong danh sách (mỗi SP 1 nút) */
+  if (mode === 'vip' || mode === 'all') {
+    const vipPriceBtns = products.slice(0, 40).map(p => ({
+      text: `💰 Giá VIP · ${p.name}`,
+      callback_data: 'adm_vip_price_' + p.id,
+      icon_custom_emoji_id: ICON.money,
+      style: 'success'
+    }));
+    for (let i = 0; i < vipPriceBtns.length; i += 2) keyboard.push(vipPriceBtns.slice(i, i + 2));
+  }
+  const visible = mode === 'vip' ? vipList : (mode === 'bt' ? btList : sellers);
+  const histBtns = visible.slice(0, 60).map((sl) => {
     const label = (sl.name || ('Seller ' + String(sl.userId).slice(-4)));
+    const tag = sl.type === 'vip' ? '👑 ' : '';
     return {
-      text: `Lịch sử · ${label} (${sl.userId})`,
+      text: `${tag}Lịch sử · ${label} (${sl.userId})`,
       callback_data: 'adm_seller_hist_' + String(sl.userId),
       icon_custom_emoji_id: ICON.chart,
       style: 'success'
@@ -3591,8 +3691,6 @@ async function sendSellerList(bot, chatId, messageId = null) {
   });
   for (let i = 0; i < histBtns.length; i += 2) keyboard.push(histBtns.slice(i, i + 2));
   keyboard.push([{ text: 'Panel Admin', callback_data: 'adm_panel_home', icon_custom_emoji_id: ICON.panel }]);
-
-  const fullText = capHead + lineArr.join('') + capTail;
 
   /* Ngắn -> gộp luôn vào caption ảnh. Dài -> ảnh giữ caption ngắn, danh sách đầy đủ gửi tin nhắn riêng. */
   if (fullText.length <= 950) {
@@ -3602,24 +3700,25 @@ async function sendSellerList(bot, chatId, messageId = null) {
   if (messageId) { try { await bot.deleteMessage(chatId, messageId); } catch (_) {} }
   try {
     await bot.sendPhoto(chatId, buffer, {
-      caption: capHead + `\n\n<i>Danh sách đầy đủ ${sellers.length} seller ở tin nhắn bên dưới 👇</i>`,
+      caption: capHead + `\n\n<i>Danh sách đầy đủ ${visible.length} seller ở tin nhắn bên dưới 👇</i>`,
       parse_mode: 'HTML'
     }, { filename: 'banner.png', contentType: 'image/png' });
   } catch (_) {}
 
-  /* Chia danh sách thành nhiều tin để không bị giới hạn 4096 ký tự */
   const blocks = [];
   let curBlock = '';
-  for (const ln of lineArr) {
-    if (curBlock && (curBlock + ln).length > 3300) { blocks.push(curBlock); curBlock = ln; }
-    else curBlock += ln;
+  for (const part of textParts) {
+    for (const ln of part.split('\n')) {
+      if (curBlock && (curBlock + '\n' + ln).length > 3300) { blocks.push(curBlock); curBlock = ln; }
+      else curBlock = curBlock ? (curBlock + '\n' + ln) : ln;
+    }
   }
   curBlock += capTail;
   blocks.push(curBlock);
 
   for (let i = 0; i < blocks.length; i++) {
     const isLast = i === blocks.length - 1;
-    const body = (i === 0 ? capHead : `<b>DANH SÁCH SELLER (tiếp)</b>`) + blocks[i];
+    const body = (i === 0 ? capHead : `<b>DANH SÁCH SELLER (tiếp)</b>`) + '\n' + blocks[i];
     await sendOrEditColoredMenu(bot, chatId, null, body, isLast ? keyboard : []);
   }
   return null;
@@ -4266,12 +4365,15 @@ function formatTierBlockUser(product) {
 
 function productPriceBlockUser(product, sellerFlag = false) {
   if (sellerFlag) {
-    const sp = basePriceFor(product, true);
+    const tier = (String(sellerFlag).trim().toLowerCase() === 'vip' || String(sellerFlag).trim().toLowerCase() === 'sellervip') ? 'vip' : 'bt';
+    const sp = basePriceFor(product, tier);
     const normal = Number(product.price) || 0;
-    const tag = (product.seller_price !== null && product.seller_price !== undefined && product.seller_price !== '')
-      ? '<tg-emoji emoji-id="6334849386031351338">💵</tg-emoji> <b>GIÁ SELLER:</b> <code>' + formatPrice(sp) + '</code> / 1 SP'
+    const priced = tier === 'vip' ? hasVipSellerPrice(product) : hasBtSellerPrice(product);
+    const tierLabel = tier === 'vip' ? 'GIÁ SELLER VIP' : 'GIÁ SELLER';
+    const tag = priced
+      ? '<tg-emoji emoji-id="6334849386031351338">💵</tg-emoji> <b>' + tierLabel + ':</b> <code>' + formatPrice(sp) + '</code> / 1 SP'
         + (sp < normal ? '\n <i>(giá khách thường: ' + formatPrice(normal) + ')</i>' : '')
-      : '<tg-emoji emoji-id="6334849386031351338">💵</tg-emoji> <b>Đơn giá:</b> <code>' + formatPrice(sp) + '</code> / 1 SP\n <i>(chưa cài giá seller riêng cho mặt hàng này)</i>';
+      : '<tg-emoji emoji-id="6334849386031351338">💵</tg-emoji> <b>Đơn giá:</b> <code>' + formatPrice(sp) + '</code> / 1 SP\n <i>(chưa cài ' + tierLabel.toLowerCase() + ' riêng cho mặt hàng này)</i>';
 
     if (!product.price_tiers?.length) return tag + '\n';
     return tag + '\n<b>BẢNG GIÁ SỈ:</b>\n─────────────────────────\n' + formatTierBlockUser(product) + '\n─────────────────────────\n';
@@ -4291,8 +4393,11 @@ function productPriceBlockUser(product, sellerFlag = false) {
 function productPriceBlockAdmin(product) {
   let s = '<tg-emoji emoji-id="6334849386031351338">💵</tg-emoji> <b>Giá gốc:</b> <code>' + formatPrice(product.price) + '</code>\n';
   const hasSeller = product.seller_price !== null && product.seller_price !== undefined && product.seller_price !== '';
-  s += '<tg-emoji emoji-id="5280612576185565531">👤</tg-emoji> <b>Giá seller:</b> <code>'
+  s += '<tg-emoji emoji-id="5280612576185565531">👤</tg-emoji> <b>Giá seller BT:</b> <code>'
     + (hasSeller ? formatPrice(product.seller_price) : 'Chưa cài')
+    + '</code>\n';
+  s += '👑 <b>Giá seller VIP:</b> <code>'
+    + (hasVipSellerPrice(product) ? formatPrice(product.seller_vip_price) : 'Chưa cài')
     + '</code>\n';
   if (product.price_tiers?.length) s += '<b>Bảng giá sỉ:</b>\n' + formatTierBullets(product);
   return s;
@@ -4302,7 +4407,8 @@ function adminProductKeyboard(productId) {
   return [
     [{ text: 'Đổi tên', callback_data: 'adm_edit_name_' + productId, icon_custom_emoji_id: ICON.edit }, { text: 'Đổi giá', callback_data: 'adm_edit_price_' + productId, icon_custom_emoji_id: '6334849386031351338' }],
     [{ text: 'Đổi icon riêng', callback_data: 'adm_edit_emoji_' + productId, icon_custom_emoji_id: ICON.target }, { text: 'Danh mục', callback_data: 'adm_change_cat_' + productId, icon_custom_emoji_id: ICON.category }],
-    [{ text: 'Giá sỉ', callback_data: 'adm_edit_tiers_' + productId, icon_custom_emoji_id: ICON.chart }, { text: 'Giá Seller', callback_data: 'adm_edit_sellerprice_' + productId, icon_custom_emoji_id: '5280612576185565531' }],
+    [{ text: 'Giá sỉ', callback_data: 'adm_edit_tiers_' + productId, icon_custom_emoji_id: ICON.chart }, { text: 'Giá Seller BT', callback_data: 'adm_edit_sellerprice_' + productId, icon_custom_emoji_id: '5280612576185565531' }],
+    [{ text: 'Giá Seller VIP', callback_data: 'adm_edit_sellervipprice_' + productId, icon_custom_emoji_id: '5280612576185565531' }],
     [{ text: 'Sửa mô tả', callback_data: 'adm_edit_desc_' + productId, icon_custom_emoji_id: ICON.note }],
     [{ text: 'Nạp stock', callback_data: 'adm_addstock_' + productId, icon_custom_emoji_id: ICON.stockIn }, { text: 'Xem tồn kho', callback_data: 'adm_viewstock_' + productId, icon_custom_emoji_id: ICON.book }],
     [{ text: 'Xóa sản phẩm', callback_data: 'adm_delete_' + productId, icon_custom_emoji_id: ICON.close }],
@@ -4628,6 +4734,7 @@ function parseAccount(accountData) {
 const pendingOrders = new Map();
 const pendingDeposits = new Map();
 const processingOrders = new Set();
+const processingDepositCheck = new Set();
 const waitingStock = new Map();
 const waitingEdit = new Map();
 const pendingFeedbacks = new Map();
@@ -5127,7 +5234,7 @@ async function finishStockImport(bot, chatId, productId, count) {
     const users = await db.getAllUsers();
     for (const u of users) {
       if (isBlacklisted(u.id)) continue;
-      await sendOrEditColoredMenu(bot, u.id, null, alertMsg, [[{ text: 'Mua Ngay', callback_data: 'open_store', icon_custom_emoji_id: '5312361253610475399' }]]);
+      await sendOrEditColoredMenu(bot, u.id, null, alertMsg, [[{ text: 'Mua Ngay', callback_data: 'product_' + productId, icon_custom_emoji_id: '5312361253610475399' }]]);
     }
   } catch (e) {
     console.log('restock notify error:', e.message);
@@ -5304,7 +5411,7 @@ async function startBot() {
     const savedSellers = await db.getAllSellers();
     savedSellers.forEach(item => {
       if (item && item.userId) {
-        SELLER_MAP.set(String(item.userId).trim(), item.name || null);
+        setSellerLocalCache(item.userId, item.name, item.type);
       }
     });
     if (SELLER_MAP.size > 0) console.log('👤 Seller đã nạp: ' + SELLER_MAP.size);
@@ -5363,6 +5470,9 @@ async function startBot() {
       { command: 'stats', description: 'Kiểm tra tồn kho Canvas (toàn bộ sản phẩm)' },
       { command: 'xuatkho', description: 'Xuất toàn bộ tài khoản kho ra file .txt' },
       { command: 'settinh', description: 'Cài đặt tỉnh/thành thời tiết' },
+      { command: 'sellerbt', description: 'Danh sách seller (VIP + BT)' },
+      { command: 'sellervip', description: 'Danh sách seller VIP + chỉnh giá VIP' },
+      { command: 'addsellervip', description: 'Thêm seller VIP: /addsellervip <UID> [tên]' },
       { command: 'testchuc', description: 'Test thẻ chúc 4 buổi' },
       { command: 'users', description: 'Quản lý thành viên Canvas' },
       { command: 'timuser', description: 'Tìm user: xem số dư, lịch sử nạp, cộng/trừ tiền' },
@@ -5507,45 +5617,69 @@ async function startBot() {
   });
 
   // ==================== QUẢN LÝ SELLER ====================
-  bot.onText(/^\/addseller(?:\s+(\d+))?(?:\s+([\s\S]+))?$/, async (msg, match) => {
-    if (!isAdmin(msg.from.id)) return;
-    const uid = match[1] ? match[1].trim() : null;
-    const name = match[2] ? match[2].trim() : null;
+  async function handleAddSeller(msg, uidRaw, nameRaw, defaultType = 'bt') {
+    const uid = uidRaw ? String(uidRaw).trim() : null;
+    let name = nameRaw ? String(nameRaw).trim() : null;
+    let type = normalizeSellerType(defaultType);
+    if (name) {
+      const firstWord = name.split(/\s+/)[0].toLowerCase();
+      if (firstWord === 'vip' || firstWord === 'bt') {
+        type = firstWord === 'vip' ? 'vip' : 'bt';
+        name = name.slice(firstWord.length).trim() || null;
+      }
+    }
 
     if (!uid) {
       return bot.sendMessage(msg.chat.id,
         '<b>THÊM SELLER</b>\n─────────────────────────\n' +
-        'Cú pháp: <code>/addseller &lt;UID&gt; [tên]</code>\n' +
-        'Ví dụ: <code>/addseller 8297032840 Khoa An</code>\n\n' +
-        '<i>Seller sẽ mua hàng theo giá seller (admin cài trong từng sản phẩm).</i>\n' +
-        '👉 Xem danh sách: /listseller',
+        'Cú pháp:\n' +
+        ' • Seller BT: <code>/addseller &lt;UID&gt; [tên]</code>\n' +
+        ' • Seller VIP: <code>/addsellervip &lt;UID&gt; [tên]</code>\n' +
+        'Ví dụ: <code>/addsellervip 8297032840 Khoa An</code>\n\n' +
+        '<i>Seller VIP mua theo giá VIP, Seller BT mua theo giá seller thường (admin cài trong từng sản phẩm).</i>\n' +
+        '👉 Xem danh sách: /sellerbt · /sellervip',
         { parse_mode: 'HTML' }
       ).catch(() => {});
     }
 
-    await db.addSeller(uid, name);
-    SELLER_MAP.set(String(uid), name || null);
+    await db.addSeller(uid, name, type);
+    setSellerLocalCache(uid, name, type);
 
-    const productCount = (await db.getAllProducts()).filter(p => p.seller_price !== null && p.seller_price !== undefined && p.seller_price !== '').length;
+    const products = await db.getAllProducts();
+    const productCount = products.filter(p => type === 'vip' ? hasVipSellerPrice(p) : hasBtSellerPrice(p)).length;
+    const tierText = type === 'vip' ? 'SELLER VIP 👑' : 'SELLER BT 👤';
 
     await bot.sendMessage(msg.chat.id,
       '<tg-emoji emoji-id="5980930633298350051">✅</tg-emoji> <b>ĐÃ THÊM SELLER</b>\n' +
       '─────────────────────────\n' +
       ' ├ UID: <code>' + uid + '</code>\n' +
       ' ├ Tên: <b>' + (name || '(chưa đặt)') + '</b>\n' +
+      ' ├ Loại: <b>' + tierText + '</b>\n' +
       ' ╰ Tổng seller: <b>' + SELLER_MAP.size + '</b>\n' +
       '─────────────────────────\n' +
-      '<i>Sản phẩm đã cài giá seller: ' + productCount + '. Vào Panel → Sản phẩm → chọn SP → nút "Giá Seller" để cài.</i>',
+      '<i>Sản phẩm đã cài giá cho loại này: ' + productCount + '. Vào Panel → Sản phẩm → chọn SP → nút "' + (type === 'vip' ? 'Giá Seller VIP' : 'Giá Seller BT') + '" để cài.</i>',
       { parse_mode: 'HTML' }
     ).catch(() => {});
 
     bot.sendMessage(uid,
-      '<tg-emoji emoji-id="5467406098367521267">👑</tg-emoji> <b>BẠN ĐÃ ĐƯỢC THÊM LÀM SELLER</b>\n' +
+      (type === 'vip' ? '👑' : '<tg-emoji emoji-id="5467406098367521267">👑</tg-emoji>') + ' <b>BẠN ĐÃ ĐƯỢC THÊM LÀM ' + tierText + '</b>\n' +
       '─────────────────────────\n' +
-      'Từ bây giờ bạn sẽ thấy <b>giá seller</b> khi mở sản phẩm và được trừ tiền theo giá đó.\n' +
+      (type === 'vip'
+        ? 'Từ bây giờ bạn sẽ thấy <b>giá seller VIP</b> khi mở sản phẩm và được trừ tiền theo giá đó.'
+        : 'Từ bây giờ bạn sẽ thấy <b>giá seller</b> khi mở sản phẩm và được trừ tiền theo giá đó.') + '\n' +
       'Gõ /menu để mở cửa hàng.',
       { parse_mode: 'HTML' }
     ).catch(() => {});
+  }
+
+  bot.onText(/^\/addseller(?:@\w+)?(?:\s+(\d+))?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    if (!isAdmin(msg.from.id)) return;
+    return await handleAddSeller(msg, match[1], match[2], 'bt');
+  });
+
+  bot.onText(/^\/addsellervip(?:@\w+)?(?:\s+(\d+))?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    if (!isAdmin(msg.from.id)) return;
+    return await handleAddSeller(msg, match[1], match[2], 'vip');
   });
 
   bot.onText(/^\/delseller(?:\s+(\d+))?$/, async (msg, match) => {
@@ -5558,17 +5692,20 @@ async function startBot() {
         return bot.sendMessage(msg.chat.id, 'Hiện chưa có seller nào. Thêm bằng <code>/addseller &lt;UID&gt;</code>', { parse_mode: 'HTML' }).catch(() => {});
       }
       let txt = '<b>DANH SÁCH SELLER:</b>\n─────────────────────────\n';
-      sellers.forEach(sl => { txt += '• <code>' + sl.userId + '</code> - ' + (sl.name || '(chưa đặt tên)') + '\n'; });
+      sellers.forEach(sl => {
+        const tag = normalizeSellerType(sl.type) === 'vip' ? '👑 VIP' : '👤 BT';
+        txt += '• [' + tag + '] <code>' + sl.userId + '</code> - ' + (sl.name || '(chưa đặt tên)') + '\n';
+      });
       txt += '─────────────────────────\n👉 Xóa: <code>/delseller &lt;UID&gt;</code>';
       return bot.sendMessage(msg.chat.id, txt, { parse_mode: 'HTML' }).catch(() => {});
     }
 
-    if (!SELLER_MAP.has(String(uid))) {
+    if (!isSeller(uid)) {
       return bot.sendMessage(msg.chat.id, 'UID <code>' + uid + '</code> không có trong danh sách seller!', { parse_mode: 'HTML' }).catch(() => {});
     }
 
     await db.removeSeller(uid);
-    SELLER_MAP.delete(String(uid));
+    removeSellerLocalCache(uid);
 
     return bot.sendMessage(msg.chat.id,
       '<tg-emoji emoji-id="5980930633298350051">✅</tg-emoji> Đã xóa seller <code>' + uid + '</code>.\n<i>Người này quay lại mua theo giá khách thường.</i>',
@@ -5576,12 +5713,21 @@ async function startBot() {
     ).catch(() => {});
   });
 
-  bot.onText(/^\/listseller(?:@\w+)?$/, async (msg) => {
+  bot.onText(/^\/(?:listseller|sellerbt|seller)(?:@\w+)?$/, async (msg) => {
     if (!isAdmin(msg.from.id)) return;
     try {
-      return await sendSellerList(bot, msg.chat.id, null);
+      return await sendSellerList(bot, msg.chat.id, null, 'all');
     } catch (e) {
       return bot.sendMessage(msg.chat.id, 'Không xuất được danh sách seller lúc này!').catch(() => {});
+    }
+  });
+
+  bot.onText(/^\/sellervip(?:@\w+)?$/, async (msg) => {
+    if (!isAdmin(msg.from.id)) return;
+    try {
+      return await sendSellerList(bot, msg.chat.id, null, 'vip');
+    } catch (e) {
+      return bot.sendMessage(msg.chat.id, 'Không xuất được danh sách seller VIP lúc này!').catch(() => {});
     }
   });
 
@@ -5656,6 +5802,97 @@ async function startBot() {
     }
   }, 20000);
 
+  /* ===================== NẠP TIỀN: DUYỆT / HỦY / HẾT HẠN ===================== */
+  async function markDepositMessage(dep, html) {
+    if (!dep || !dep.chatId || !dep.messageId) return;
+    try {
+      if (dep.isPhoto) {
+        await bot.editMessageCaption(html, { chat_id: dep.chatId, message_id: dep.messageId, parse_mode: 'HTML', reply_markup: { inline_keyboard: [] } });
+      } else {
+        await bot.editMessageText(html, { chat_id: dep.chatId, message_id: dep.messageId, parse_mode: 'HTML', reply_markup: { inline_keyboard: [] } });
+      }
+    } catch (_) {
+      try { await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: dep.chatId, message_id: dep.messageId }); } catch (_) {}
+    }
+  }
+
+  async function cancelDepositOrder(depositId, dep, by = 'user') {
+    if (!pendingDeposits.has(depositId)) return false;
+    pendingDeposits.delete(depositId);
+    await db.updateDepositStatus(depositId, by === 'expire' ? 'expired' : 'cancelled').catch(() => {});
+
+    const reason = by === 'expire'
+      ? '⏰ <b>HÓA ĐƠN NẠP TIỀN ĐÃ TỰ HỦY</b>\n<i>Quá 15 phút chưa nhận được thanh toán.</i>'
+      : '❌ <b>ĐÃ HỦY HÓA ĐƠN NẠP TIỀN</b>';
+
+    await markDepositMessage(dep,
+      reason + '\n─────────────────────────\n' +
+      ' ├ 💵 Số tiền: <code>' + formatPrice(dep.amount) + '</code>\n' +
+      ' ╰ 📝 Nội dung CK: <code>' + dep.content + '</code>\n' +
+      '👉 Gõ /menu để tạo hóa đơn nạp mới.');
+
+    bot.sendMessage(dep.userId,
+      reason + '\n─────────────────────────\n' +
+      ' ├ 💵 Số tiền: <code>' + formatPrice(dep.amount) + '</code>\n' +
+      ' ╰ 📝 Nội dung CK: <code>' + dep.content + '</code>\n' +
+      '👉 Gõ /menu để tạo hóa đơn nạp mới.',
+      { parse_mode: 'HTML' }
+    ).catch(() => {});
+    return true;
+  }
+
+  async function finalizeDepositPaid(depositId, dep) {
+    if (!pendingDeposits.has(depositId)) return false;
+    pendingDeposits.delete(depositId);
+    await db.updateDepositStatus(depositId, 'completed');
+
+    const oldBal = await db.getUserBalance(dep.userId);
+    await db.addMoney(dep.userId, dep.amount);
+
+    /* Khuyến mãi nạp: cộng thêm % nếu khách đạt mức admin cài */
+    const promoResult = await applyDepositBonus(bot, dep.userId, dep.amount);
+
+    const newBal = await db.getUserBalance(dep.userId);
+    if (promoResult && promoResult.bonus > 0) {
+      notifyAllAdmins(bot,
+        `🎁 <b>THƯỞNG KHUYẾN MÃI</b>\n─────────────────────────\n`
+        + ` ├ 👤 Khách: <code>${dep.userId}</code>\n`
+        + ` ├ 💵 Nạp: <code>${formatPrice(dep.amount)}</code>\n`
+        + ` ├ 🎁 Thưởng: <code>${promoResult.percent}% = +${formatPrice(promoResult.bonus)}</code>\n`
+        + ` ╰ 💰 Số dư mới: <code>${formatPrice(newBal)}</code>`);
+    }
+
+    if (dep.amount >= 150000 && db.addSpins) {
+      const earnedSpins = Math.floor(dep.amount / 150000);
+      await db.addSpins(dep.userId, earnedSpins);
+      bot.sendMessage(dep.userId, `🎁 <b>BẠN ĐƯỢC TẶNG: +${earnedSpins} LƯỢT QUAY MAY MẮN!</b>\n<i>(Nhờ nạp từ 150.000đ trở lên). Mở /menu để quay nhận đến 10.000đ!</i>`, { parse_mode: 'HTML' }).catch(() => {});
+    }
+
+    await markDepositMessage(dep,
+      '<tg-emoji emoji-id="5980930633298350051">✅</tg-emoji> <b>NẠP TIỀN THÀNH CÔNG</b>\n─────────────────────────\n' +
+      ' ├ 💵 Số tiền: <code>+' + formatPrice(dep.amount) + '</code>\n' +
+      ' ├ 📝 Nội dung CK: <code>' + dep.content + '</code>\n' +
+      ' ╰ 💰 Số dư mới: <code>' + formatPrice(newBal) + '</code>');
+
+    try {
+      const alertCardBuffer = generateBalanceAlertCard(dep.userId, dep.amount, oldBal, newBal, dep.content);
+      await sendOrEditColoredMenu(bot, dep.userId, null, '', [[{ text: 'Mở Cửa Hàng Mua Sắm', callback_data: 'open_store', icon_custom_emoji_id: '5312361253610475399' }]], true, alertCardBuffer, `<b>THÔNG BÁO BIẾN ĐỘNG SỐ DƯ</b>\n<i>Tài khoản ví của bạn vừa được nạp tiền thành công!</i>`);
+    } catch (e) {
+      bot.sendMessage(dep.userId, `<tg-emoji emoji-id="5980930633298350051">✅</tg-emoji> <b>NẠP TIỀN THÀNH CÔNG!</b>\n+${formatPrice(dep.amount)} | Số dư mới: ${formatPrice(newBal)}`, { parse_mode: 'HTML' }).catch(() => {});
+    }
+
+    const adminDepositNotice = 
+`╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╮
+  <tg-emoji emoji-id="6138871037632191916">💳</tg-emoji> <b>CÓ GIAO DỊCH NẠP MỚI</b>
+╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯
+ ├ 👤 <b>Thành viên:</b> <code>${dep.userId}</code>
+ ├ <tg-emoji emoji-id="6334849386031351338">💵</tg-emoji> <b>Số tiền nạp:</b> <code>+${formatPrice(dep.amount)}</code>
+ ├ 📝 <b>Mã nạp:</b> <code>${dep.content}</code>
+ ╰ <tg-emoji emoji-id="6138871037632191916">💳</tg-emoji> <b>Số dư sau nạp:</b> <code>${formatPrice(newBal)}</code>`;
+    notifyAllAdmins(bot, adminDepositNotice);
+    return true;
+  }
+
   setInterval(async () => {
     if (pendingOrders.size === 0 && pendingDeposits.size === 0) return;
 
@@ -5704,9 +5941,10 @@ async function startBot() {
     }
 
     for (const [depositId, dep] of pendingDeposits) {
-      if (now - dep.createdAt > ORDER_TIMEOUT_MS) {
-        pendingDeposits.delete(depositId);
-        await db.updateDepositStatus(depositId, 'expired');
+      if (processingDepositCheck.has(depositId)) continue;
+      const depCreatedMs = (dep.createdAt instanceof Date) ? dep.createdAt.getTime() : Number(dep.createdAt || 0);
+      if (depCreatedMs > 0 && now - depCreatedMs > DEPOSIT_TIMEOUT_MS) {
+        await cancelDepositOrder(depositId, dep, 'expire');
         continue;
       }
 
@@ -5717,47 +5955,8 @@ async function startBot() {
       });
 
       if (paidDep) {
-        pendingDeposits.delete(depositId);
-        await db.updateDepositStatus(depositId, 'completed');
-
-        const oldBal = await db.getUserBalance(dep.userId);
-        await db.addMoney(dep.userId, dep.amount);
-
-        /* Khuyến mãi nạp: cộng thêm % nếu khách đạt mức admin cài */
-        const promoResult = await applyDepositBonus(bot, dep.userId, dep.amount);
-
-        const newBal = await db.getUserBalance(dep.userId);
-        if (promoResult && promoResult.bonus > 0) {
-          notifyAllAdmins(bot,
-            `🎁 <b>THƯỞNG KHUYẾN MÃI</b>\n─────────────────────────\n`
-            + ` ├ 👤 Khách: <code>${dep.userId}</code>\n`
-            + ` ├ 💵 Nạp: <code>${formatPrice(dep.amount)}</code>\n`
-            + ` ├ 🎁 Thưởng: <code>${promoResult.percent}% = +${formatPrice(promoResult.bonus)}</code>\n`
-            + ` ╰ 💰 Số dư mới: <code>${formatPrice(newBal)}</code>`);
-        }
-
-        if (dep.amount >= 150000 && db.addSpins) {
-          const earnedSpins = Math.floor(dep.amount / 150000);
-          await db.addSpins(dep.userId, earnedSpins);
-          bot.sendMessage(dep.userId, `🎁 <b>BẠN ĐƯỢC TẶNG: +${earnedSpins} LƯỢT QUAY MAY MẮN!</b>\n<i>(Nhờ nạp từ 150.000đ trở lên). Mở /menu để quay nhận đến 10.000đ!</i>`, { parse_mode: 'HTML' }).catch(() => {});
-        }
-
-        try {
-          const alertCardBuffer = generateBalanceAlertCard(dep.userId, dep.amount, oldBal, newBal, dep.content);
-          await sendOrEditColoredMenu(bot, dep.userId, null, '', [[{ text: 'Mở Cửa Hàng Mua Sắm', callback_data: 'open_store', icon_custom_emoji_id: '5312361253610475399' }]], true, alertCardBuffer, `<b>THÔNG BÁO BIẾN ĐỘNG SỐ DƯ</b>\n<i>Tài khoản ví của bạn vừa được nạp tiền thành công!</i>`);
-        } catch (e) {
-          bot.sendMessage(dep.userId, `<tg-emoji emoji-id="5980930633298350051">✅</tg-emoji> <b>NẠP TIỀN THÀNH CÔNG!</b>\n+${formatPrice(dep.amount)} | Số dư mới: ${formatPrice(newBal)}`, { parse_mode: 'HTML' }).catch(() => {});
-        }
-
-        const adminDepositNotice = 
-`╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╮
-  <tg-emoji emoji-id="6138871037632191916">💳</tg-emoji> <b>CÓ GIAO DỊCH NẠP MỚI</b>
-╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯
- ├ 👤 <b>Thành viên:</b> <code>${dep.userId}</code>
- ├ <tg-emoji emoji-id="6334849386031351338">💵</tg-emoji> <b>Số tiền nạp:</b> <code>+${formatPrice(dep.amount)}</code>
- ├ 📝 <b>Mã nạp:</b> <code>${dep.content}</code>
- ╰ <tg-emoji emoji-id="6138871037632191916">💳</tg-emoji> <b>Số dư sau nạp:</b> <code>${formatPrice(newBal)}</code>`;
-        notifyAllAdmins(bot, adminDepositNotice);
+        processingDepositCheck.add(depositId);
+        try { await finalizeDepositPaid(depositId, dep); } finally { processingDepositCheck.delete(depositId); }
       }
     }
   }, 25000);
@@ -6256,9 +6455,14 @@ Ví dụ: <code>123456789</code> · <code>@nguyenvana</code> · <code>Nguyễn V
 <b>LƯU Ý:</b>
  • Quét mã QR và giữ nguyên nội dung chuyển khoản.
  • Nạp từ 150.000đ được tặng thêm 1 LƯỢT QUAY MAY MẮN!
- • Hệ thống tự động duyệt trong 15 - 30 giây.`;
+ • Hệ thống tự động duyệt trong 15 - 30 giây.
+ • Hóa đơn sẽ <b>tự hủy sau 15 phút</b> nếu chưa nhận được thanh toán.`;
 
-    const keyboard = [[{ text: 'Quay lại Hồ sơ', callback_data: 'main_profile', icon_custom_emoji_id: ICON.back }]];
+    const keyboard = [
+      [{ text: '🔍 Kiểm tra thanh toán', callback_data: 'depcheck_' + deposit.id }],
+      [{ text: '❌ Hủy đơn nạp', callback_data: 'depcancel_' + deposit.id }],
+      [{ text: 'Quay lại Hồ sơ', callback_data: 'main_profile', icon_custom_emoji_id: ICON.back }]
+    ];
 
     // qrEngine (gộp sẵn): luôn ra PNG (SVG->PNG, fallback QR offline), không bao giờ mất QR
     const qrResult = await qrEngine.sendQR(bot, chatId, {
@@ -6272,6 +6476,15 @@ Ví dụ: <code>123456789</code> · <code>@nguyenvana</code> · <code>Nguyễn V
     if (!qrResult.ok) {
       await sendOrEditColoredMenu(bot, chatId, null, caption, keyboard);
     }
+
+    /* Lưu lại tin nhắn QR để sửa nội dung khi duyệt / hủy / hết hạn */
+    try {
+      const entry = pendingDeposits.get(deposit.id) || { userId: userTgId, amount, content, createdAt: deposit.createdAt };
+      entry.chatId = chatId;
+      entry.messageId = (qrResult && qrResult.message && qrResult.message.message_id) || null;
+      entry.isPhoto = !!(qrResult && qrResult.message && qrResult.message.photo);
+      pendingDeposits.set(deposit.id, entry);
+    } catch (_) {}
 
     const adminMsg = 
 `<b>GIAO DỊCH NẠP CHỜ QUÉT MÃ</b>
@@ -6465,7 +6678,7 @@ Ví dụ: <code>123456789</code> · <code>@nguyenvana</code> · <code>Nguyễn V
         }
 
         try {
-          const sellerFlag = isSeller(userId);
+          const sellerFlag = sellerTierFor(userId);
           const cardBuffer = generateInStockCard(availableProducts, sellerFlag);
           try { await bot.deleteMessage(chatId, messageId); } catch (_) {}
 
@@ -6533,6 +6746,51 @@ Bạn có thể nhập <b>chữ</b> hoặc gửi <b>ảnh chụp màn hình</b> 
         return await sendOrEditColoredMenu(bot, chatId, messageId, langText, getLanguageKeyboard());
       }
 
+      if (data.startsWith('depcheck_')) {
+        const depositId = parseInt(data.split('_')[1]);
+        const dep = pendingDeposits.get(depositId);
+        if (!dep) {
+          return answer({ text: 'Hóa đơn này đã hết hạn hoặc đã được xử lý!', show_alert: true });
+        }
+        if (String(dep.userId) !== String(userId) && !isAdmin(userId)) {
+          return answer({ text: 'Hóa đơn này không phải của bạn!', show_alert: true });
+        }
+        if (processingDepositCheck.has(depositId)) {
+          return answer({ text: 'Đang kiểm tra giao dịch, vui lòng đợi trong giây lát...', show_alert: true });
+        }
+        processingDepositCheck.add(depositId);
+        try {
+          const txs = await sepay.getTransactions();
+          const paidDep = txs.find(t => {
+            const transContent = (t.transaction_content || t.content || t.description || '').toUpperCase();
+            const transAmount = parseInt(t.amount_in || t.amount || 0);
+            return transContent.includes(String(dep.content).toUpperCase()) && transAmount >= dep.amount;
+          });
+          if (!paidDep) {
+            return answer({ text: 'Chưa nhận được thanh toán!\nKiểm tra lại số tiền và nội dung chuyển khoản rồi thử lại nhé.', show_alert: true });
+          }
+          await finalizeDepositPaid(depositId, dep);
+          return answer({ text: 'Thanh toán thành công! Tiền đã được cộng vào ví.', show_alert: true });
+        } catch (e) {
+          return answer({ text: 'Không kiểm tra được thanh toán lúc này, vui lòng thử lại sau ít phút!', show_alert: true });
+        } finally {
+          processingDepositCheck.delete(depositId);
+        }
+      }
+
+      if (data.startsWith('depcancel_')) {
+        const depositId = parseInt(data.split('_')[1]);
+        const dep = pendingDeposits.get(depositId);
+        if (!dep) {
+          return answer({ text: 'Hóa đơn này đã được xử lý hoặc đã hủy trước đó!', show_alert: true });
+        }
+        if (String(dep.userId) !== String(userId) && !isAdmin(userId)) {
+          return answer({ text: 'Hóa đơn này không phải của bạn!', show_alert: true });
+        }
+        await cancelDepositOrder(depositId, dep, 'user');
+        return answer({ text: 'Đã hủy hóa đơn nạp tiền.', show_alert: true });
+      }
+
       if (data === 'view_top_deposits') {
         let topList = [];
         if (db.getTopDeposits) {
@@ -6567,7 +6825,7 @@ Bạn có thể nhập <b>chữ</b> hoặc gửi <b>ảnh chụp màn hình</b> 
         const keyboard = products.map(p => {
           const stockBadge = (p.stock_count > 0) ? `🟢 Còn ${p.stock_count}` : `🔴 Hết`;
           const prodBtn = {
-            text: `${p.name} ▫️ ${getDisplayPrice(p, isSeller(userId))} [${stockBadge}]`,
+            text: `${p.name} ▫️ ${getDisplayPrice(p, sellerTierFor(userId))} [${stockBadge}]`,
             callback_data: 'product_' + p.id
           };
           const emojiId = p.custom_emoji_id || cat?.custom_emoji_id || '6300766415355908268';
@@ -6595,14 +6853,27 @@ Bạn có thể nhập <b>chữ</b> hoặc gửi <b>ảnh chụp màn hình</b> 
 
         const stock = product.stock_count;
         if (stock <= 0) {
-          return answer({ text: 'Sản phẩm này hiện đã hết hàng!', show_alert: true });
+          const outText =
+`╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╮
+  🎁 <b>${product.name.toUpperCase()}</b>
+╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n` +
+            productPriceBlockUser(product, sellerTierFor(userId)) +
+            '<b>Kho hàng:</b> <code>0</code> tài khoản\n' +
+            (product.description ? '<b>Mô tả:</b> <i>' + product.description + '</i>\n' : '') +
+            '─────────────────────────\n' +
+            '🔴 <b>Tạm hết hàng</b> — quay lại sau hoặc chọn mặt hàng khác nhé!';
+          const outKeyboard = [
+            [{ text: 'Về Cửa Hàng', callback_data: 'open_store', icon_custom_emoji_id: ICON.back }],
+            [{ text: 'Về Trang Chủ', callback_data: 'back_main', icon_custom_emoji_id: ICON.back }]
+          ];
+          return await sendOrEditColoredMenu(bot, chatId, messageId, outText, outKeyboard);
         }
 
         const text = 
 `╭━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╮
   🎁 <b>${product.name.toUpperCase()}</b>
 ╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯\n` +
-          productPriceBlockUser(product, isSeller(userId)) +
+          productPriceBlockUser(product, sellerTierFor(userId)) +
           '<b>Kho hàng:</b> <code>' + stock + '</code> tài khoản\n' +
           (product.description ? '<b>Mô tả:</b> <i>' + product.description + '</i>\n' : '') +
           '─────────────────────────\n' +
@@ -6641,7 +6912,7 @@ Bạn có thể nhập <b>chữ</b> hoặc gửi <b>ảnh chụp màn hình</b> 
         const text = '<b>NHẬP SỐ LƯỢNG MUA</b>\n' +
                      '─────────────────────────\n' +
                      'Mặt hàng: <b>' + product.name + '</b>\n' +
-                     productPriceBlockUser(product, isSeller(userId)) +
+                     productPriceBlockUser(product, sellerTierFor(userId)) +
                      'Kho hiện có: <b>' + product.stock_count + '</b> sp\n\n' +
                      '<i>Nhập số lượng bạn muốn mua vào khung chat:</i>';
 
@@ -6654,7 +6925,7 @@ Bạn có thể nhập <b>chữ</b> hoặc gửi <b>ảnh chụp màn hình</b> 
         const qty = parseInt(quantity);
         if (product.stock_count < qty) return answer({ text: 'Kho không đủ số lượng yêu cầu!', show_alert: true });
 
-        const sellerFlag = isSeller(userId);
+        const sellerFlag = sellerTierFor(userId);
         const totalPrice = db.calculatePrice(product, qty, sellerFlag);
         const unitPrice = db.getUnitPrice(product, qty, sellerFlag);
         const userBalance = await db.getUserBalance(userId);
@@ -6686,7 +6957,7 @@ Bạn có thể nhập <b>chữ</b> hoặc gửi <b>ảnh chụp màn hình</b> 
         const [, productId, quantity] = data.split('_');
         const product = await db.getProduct(parseInt(productId));
         const qty = parseInt(quantity);
-        const totalPrice = db.calculatePrice(product, qty, isSeller(userId));
+        const totalPrice = db.calculatePrice(product, qty, sellerTierFor(userId));
         const userBalance = await db.getUserBalance(userId);
 
         if (userBalance < totalPrice) {
@@ -6726,7 +6997,7 @@ Bạn có thể nhập <b>chữ</b> hoặc gửi <b>ảnh chụp màn hình</b> 
         const [, productId, quantity] = data.split('_');
         const product = await db.getProduct(parseInt(productId));
         const qty = parseInt(quantity);
-        const sellerFlagBank = isSeller(userId);
+        const sellerFlagBank = sellerTierFor(userId);
         const totalPrice = db.calculatePrice(product, qty, sellerFlagBank);
         const unitPrice = db.getUnitPrice(product, qty, sellerFlagBank);
 
@@ -7762,6 +8033,25 @@ Gõ ngày theo dạng <b>DD/MM/YYYY</b> — ví dụ <code>28/10/2026</code>.
           return await sendOrEditColoredMenu(bot, chatId, messageId, text, [[{ text: 'Hủy', callback_data: 'adm_product_' + productId }]]);
         }
 
+        if (data.startsWith('adm_edit_sellervipprice_') || data.startsWith('adm_vip_price_')) {
+          const productId = parseInt(data.split('_')[3]);
+          const product = await db.getProduct(productId);
+          if (!product) return answer({ text: 'Sản phẩm không tồn tại!' });
+          waitingEdit.set(userId, { productId, field: 'seller_vip_price', messageId });
+
+          const hasVip = hasVipSellerPrice(product);
+          const text = '<b>CÀI GIÁ RIÊNG CHO SELLER VIP</b>\n' +
+                       '─────────────────────────\n' +
+                       'Mặt hàng: <b>' + product.name + '</b> (#' + productId + ')\n' +
+                       'Giá khách thường: <code>' + formatPrice(product.price) + '</code>\n' +
+                       'Giá seller BT: <code>' + (hasBtSellerPrice(product) ? formatPrice(product.seller_price) : 'Chưa cài') + '</code>\n' +
+                       'Giá seller VIP hiện tại: <code>' + (hasVip ? formatPrice(product.seller_vip_price) : 'Chưa cài') + '</code>\n\n' +
+                       'Nhập <b>giá seller VIP</b> (VNĐ) cho mặt hàng này:\n' +
+                       '<i>Ví dụ: 40000</i>\n\n' +
+                       '💡 <i>Nhập <b>xoa</b> để bỏ giá VIP, seller VIP sẽ mua theo giá seller thường.</i>';
+          return await sendOrEditColoredMenu(bot, chatId, messageId, text, [[{ text: 'Hủy', callback_data: 'adm_product_' + productId }]]);
+        }
+
         if (data.startsWith('adm_edit_sellerprice_')) {
           const productId = parseInt(data.split('_')[3]);
           const product = await db.getProduct(productId);
@@ -7937,7 +8227,7 @@ Gõ ngày theo dạng <b>DD/MM/YYYY</b> — ví dụ <code>28/10/2026</code>.
 
       waitingEdit.delete(msg.from.id);
 
-      const sellerFlagQty = isSeller(msg.from.id);
+      const sellerFlagQty = sellerTierFor(msg.from.id);
       const totalPrice = db.calculatePrice(product, qty, sellerFlagQty);
       const unitPrice = db.getUnitPrice(product, qty, sellerFlagQty);
       const userBalance = await db.getUserBalance(msg.from.id);
@@ -8403,7 +8693,7 @@ Admin sẽ xem và phản hồi bạn trong thời gian sớm nhất.`,
       const users = await db.getAllUsers();
       for (const u of users) {
         if (isBlacklisted(u.id)) continue;
-        await sendOrEditColoredMenu(bot, u.id, null, newProductAlert, [[{ text: 'Mua Ngay', callback_data: 'open_store', icon_custom_emoji_id: '5312361253610475399' }]]);
+        await sendOrEditColoredMenu(bot, u.id, null, newProductAlert, [[{ text: 'Mua Ngay', callback_data: 'product_' + res.lastInsertRowid, icon_custom_emoji_id: '5312361253610475399' }]]);
       }
       return;
     }
@@ -8412,6 +8702,39 @@ Admin sẽ xem và phản hồi bạn trong thời gian sớm nhất.`,
     if (!product) {
       waitingEdit.delete(msg.from.id);
       return bot.sendMessage(msg.chat.id, 'Sản phẩm không tồn tại!').catch(() => {});
+    }
+
+    if (editInfo.field === 'seller_vip_price') {
+      const raw = msg.text.trim().toLowerCase();
+      if (raw === 'xoa' || raw === 'xóa') {
+        await db.updateSellerVipPrice(editInfo.productId, null);
+        waitingEdit.delete(msg.from.id);
+        return bot.sendMessage(
+          msg.chat.id,
+          '<tg-emoji emoji-id="5980930633298350051">✅</tg-emoji> Đã xóa giá seller VIP của sản phẩm #' + editInfo.productId + '.\n<i>Seller VIP sẽ mua theo giá seller thường.</i>',
+          { parse_mode: 'HTML' }
+        ).catch(() => {});
+      }
+
+      const val = parseInt(raw.replace(/[.,\sđ]/g, '').replace(/vnd|vnđ|d$/g, ''), 10);
+      if (isNaN(val) || val < 0) {
+        return bot.sendMessage(msg.chat.id, 'Giá seller VIP không hợp lệ! Nhập số tiền (VNĐ), ví dụ: <code>40000</code>', { parse_mode: 'HTML' }).catch(() => {});
+      }
+
+      await db.updateSellerVipPrice(editInfo.productId, val);
+      waitingEdit.delete(msg.from.id);
+      const productNow = await db.getProduct(editInfo.productId);
+      await bot.sendMessage(
+        msg.chat.id,
+        '<tg-emoji emoji-id="5980930633298350051">✅</tg-emoji> <b>ĐÃ LƯU GIÁ SELLER VIP</b>\n' +
+        '─────────────────────────\n' +
+        'Mặt hàng: <b>' + (productNow ? productNow.name : '#' + editInfo.productId) + '</b>\n' +
+        'Giá khách thường: <code>' + formatPrice(productNow ? productNow.price : 0) + '</code>\n' +
+        '👤 Giá seller BT: <code>' + (productNow && hasBtSellerPrice(productNow) ? formatPrice(productNow.seller_price) : 'Chưa cài') + '</code>\n' +
+        '👑 Giá seller VIP: <code>' + formatPrice(val) + '</code>',
+        { parse_mode: 'HTML' }
+      ).catch(() => {});
+      return;
     }
 
     if (editInfo.field === 'seller_price') {
